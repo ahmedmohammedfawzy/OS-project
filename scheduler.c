@@ -1,11 +1,23 @@
+#define _GNU_SOURCE
+#include "arrival_ipc.h"
 #include "headers.h"
-#include "scheduler_api.h"
+#include "hpf.h"
+#include "scheduler_config.h"
+#include "worker_ipc.h"
+#include "workload.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <math.h>
 #include <string.h>
 #include <time.h>
+
+typedef struct {
+    pid_t pid;
+    int command_fd;
+    int reply_fd;
+} Worker;
 
 /* Queue membership encodes a PCB's state. A ready job with no PID has
  * never run. Finished PCBs are reclaimed after the child's final ACK. */
@@ -157,6 +169,90 @@ static int wait_child(pid_t pid, int *status, int options)
     return result < 0 ? -1 : 0;
 }
 
+static int worker_start(Worker *worker, int runtime)
+{
+    if (runtime < 1) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    enum { COMMAND, REPLY, EXEC_STATUS, PIPE_COUNT };
+    int pipes[PIPE_COUNT][2] = {{-1, -1}, {-1, -1}, {-1, -1}};
+    for (int i = 0; i < PIPE_COUNT; ++i)
+        if (pipe2(pipes[i], O_CLOEXEC) == -1)
+            goto fail;
+
+    char command_arg[32], reply_arg[32], runtime_arg[32];
+    snprintf(command_arg, sizeof command_arg, "%d", pipes[COMMAND][0]);
+    snprintf(reply_arg, sizeof reply_arg, "%d", pipes[REPLY][1]);
+    snprintf(runtime_arg, sizeof runtime_arg, "%d", runtime);
+
+    pid_t pid = fork();
+    if (pid == -1)
+        goto fail;
+    if (pid == 0) {
+        if (fcntl(pipes[COMMAND][0], F_SETFD, 0) != -1 &&
+            fcntl(pipes[REPLY][1], F_SETFD, 0) != -1)
+            execl("./process.out", "./process.out", command_arg, reply_arg, runtime_arg, (char *)NULL);
+        int error = errno;
+        worker_ipc_write(pipes[EXEC_STATUS][1], &error, sizeof error);
+        _exit(127);
+    }
+
+    close(pipes[COMMAND][0]);
+    pipes[COMMAND][0] = -1;
+    close(pipes[REPLY][1]);
+    pipes[REPLY][1] = -1;
+    close(pipes[EXEC_STATUS][1]);
+    pipes[EXEC_STATUS][1] = -1;
+
+    /* Successful exec closes the status pipe without sending anything. */
+    int child_error;
+    int status = worker_ipc_read(pipes[EXEC_STATUS][0], &child_error, sizeof child_error);
+    if (status != 0) {
+        int error = status == 1 ? child_error : errno;
+        if (status == -1)
+            kill(pid, SIGKILL);
+        wait_child(pid, NULL, 0);
+        errno = error;
+        goto fail;
+    }
+
+    close(pipes[EXEC_STATUS][0]);
+    *worker = (Worker){ .pid = pid, .command_fd = pipes[COMMAND][1], .reply_fd = pipes[REPLY][0] };
+    return 0;
+
+fail: {
+        int error = errno;
+        for (int i = 0; i < PIPE_COUNT; ++i)
+            for (int end = 0; end < 2; ++end)
+                if (pipes[i][end] >= 0)
+                    close(pipes[i][end]);
+        errno = error;
+        return -1;
+    }
+}
+
+static int worker_tick(const Worker *worker, TickAck *ack)
+{
+    WorkerCommand command = RUN_TICK;
+    if (worker_ipc_write(worker->command_fd, &command, sizeof command) == -1)
+        return -1;
+    int status = worker_ipc_read(worker->reply_fd, ack, sizeof *ack);
+    if (status == 0)
+        errno = EPIPE;
+    return status == 1 ? 0 : -1;
+}
+
+static void worker_close(Worker *worker)
+{
+    if (worker->command_fd >= 0)
+        close(worker->command_fd);
+    if (worker->reply_fd >= 0)
+        close(worker->reply_fd);
+    worker->command_fd = worker->reply_fd = -1;
+}
+
 static int suspend_job(Scheduler *s, Queue *destination)
 {
     PCB *p = s->running;
@@ -216,6 +312,19 @@ static int account_interval(Scheduler *s)
     return 0;
 }
 
+static int arrival_receive(int queue, ArrivalMessage *message)
+{
+    ArrivalPacket packet;
+    ssize_t size = msgrcv(queue, &packet, sizeof packet.message, 0, 0);
+    if (size == -1)
+        return -1;
+    if ((size_t)size != sizeof packet.message || packet.message.kind < ARRIVAL ||
+        packet.message.kind > INPUT_DONE)
+        return protocol_error();
+    *message = packet.message;
+    return 0;
+}
+
 static int receive_batch(Scheduler *s)
 {
     while (!s->input_done) {
@@ -272,7 +381,7 @@ static int dispatch(Scheduler *s)
     if (resume) {
         if (kill(p->worker.pid, SIGCONT))
             return -1;
-    } else if (worker_start(&p->worker, "./process.out", p->job.runtime)) {
+    } else if (worker_start(&p->worker, p->job.runtime)) {
         return -1;
     }
     return log_event(&s->report, s->tick, p, resume ? "resumed" : "started");

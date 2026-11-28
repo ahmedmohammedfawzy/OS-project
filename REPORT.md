@@ -1,16 +1,17 @@
-# Phase 1 CPU Scheduler Report Draft
+# Phase 1 CPU Scheduler Report
 
 The simulator schedules one CPU under non-preemptive Shortest Job First (SJF), Round Robin (RR), and preemptive Highest Priority First (HPF) with priority inheritance. The bonus mode adds ready queue aging and demotion to HPF. It runs on Linux using the supplied clock and emits `scheduler.log` and `scheduler.perf` for each run.
 
-## Process design and data structures
+## Data structures and IPC
 
-The generator reads jobs into an array sorted by arrival tick and job ID. It sends a batch through a System V message queue at each tick and marks the end of that batch so the scheduler can consider every same-tick arrival before dispatching. The clock publishes the current tick in shared memory. A worker receives one pipe command for each CPU interval it was assigned and replies with its remaining runtime and completion status. The generator owns the clock and arrival queue and releases those resources at shutdown.
+| Structure | Purpose |
+|---|---|
+| Job array | The generator sorts jobs by arrival tick and ID before sending them. |
+| Process control block (PCB) | Stores the job fields, remaining runtime, worker PID and pipe descriptors, and the tick when the job became ready. |
+| Linked ready and blocked queues | Hold jobs waiting for the CPU or a resource. Round Robin uses the ready queue in FIFO order. |
+| HPF resource table and waiter lists | Track each resource's owner and waiters. Waiters are ordered by priority and then ID. A sorted index finds live jobs by ID. |
 
-The scheduler keeps a process control block (PCB) for each live job. It stores the job's input fields, acknowledged remaining runtime, and its worker's PID and pipe descriptors. Linked queues hold ready and blocked PCBs. The scheduler accounts for the preceding CPU interval, applies resource and completion events, admits the next arrival batch, then checks for preemption or dispatch. A context switch consumes time without sending any worker a CPU command.
-
-HPF stores resource uses sorted by job ID and capture time and keeps an ID index of live jobs. Each resource has one owner and a linked waiter list ordered by base priority and job ID. The first waiter identifies both the next owner and the highest priority that the current owner may inherit. A job advances through its resource plan using its acknowledged executed time.
-
-RR inserts and removes jobs at the ready queue ends in constant time. SJF scans the ready queue at dispatch. HPF scans the ready queue when choosing a job and uses binary search to look up each effective priority. Inserting a waiter scans one resource's waiter list. Transferring the resource removes the first waiter in constant time.
+The clock publishes each tick in shared memory. The generator sends each tick's arrivals through a System V message queue and marks the batch complete. The scheduler uses two pipes per worker to send CPU tick commands and receive remaining time and completion status. Workers consume no CPU ticks during a context switch.
 
 ## Algorithms
 
@@ -23,7 +24,7 @@ RR inserts and removes jobs at the ready queue ends in constant time. SJF scans 
 
 In HPF, capture and release use a job's CPU time. An unavailable resource blocks the requester. Release transfers the resource directly to the highest-priority waiter and makes it ready. When release and capture coincide, the release is processed first.
 
-Algorithm 4 records when each job enters the ready queue. The difference between the current tick and that timestamp includes context-switch time and excludes any earlier blocked time. Aging can trigger preemption without a new arrival. This consecutive wait differs from the cumulative waiting time in the log.
+Algorithm 4 counts consecutive ready time, including context switches. Blocked time does not count. Aging can trigger preemption without a new arrival.
 
 ## Results
 
@@ -38,24 +39,25 @@ The following results are for the supplied examples. Each fixture is under `test
 | Aging workload, HPF (3) | 90% | 3.11 | 13 | 2.63 |
 | Aging workload, HPF with aging (4) | 88% | 3.20 | 15 | 2.69 |
 
-On the resource workload, no ready job waited for 20 consecutive ticks, so both modes produced the same log. On the aging workload, P2's first dispatch moved from tick 37 under plain HPF to tick 23 with aging. Its wait **before first getting the CPU** fell from 35 to 21 ticks. Dispatch reset P2's priority, and P3 preempted it at tick 25. P2 then spent another 15 ticks waiting to resume, so its **total waiting time** rose from 35 to 36 ticks and its finish moved from tick 43 to tick 44.
-
-P1 also waited three ticks longer, while P3's wait stayed the same. The longer waits raised both average waiting time and average WTA. Aging used four context switches instead of three to complete the same 39 ticks of CPU work, lowering reported utilization from 90% to 88%. In this workload, aging reduced the longest wait for a first turn on the CPU, while the jobs' overall completion metrics worsened.
+No job reached 20 consecutive ready ticks on the resource workload, so both HPF modes produced the same log. On the aging workload, P2's first dispatch moved from tick 37 to tick 23. Its initial wait fell from 35 to 21 ticks, but it was then preempted and waited another 15 ticks. Its total wait rose from 35 to 36 ticks, and P1 waited three ticks longer. The extra context switch lowered utilization from 90% to 88%. Aging gave P2 earlier CPU access on this workload while increasing average wait and average WTA.
 
 `make test` compares every run's complete scheduler log and performance report with its expected files.
 
 ## TA-approved assumptions
 
-<!-- Before submission, list any additional assumptions approved by the TA, or confirm that there were none. -->
+No additional TA-approved assumptions.
 
-## Workload distribution and actual time
+## Workload distribution and time estimates
 
-<!-- Before submission, confirm the actual contributors and record time spent. -->
-
-| Workstream | Work | Contributor | Actual time |
-|---|---|---|---|
-| Person 1 | Input parsing, generator, worker and IPC | TBD | TBD |
-| Person 2 | Scheduler loop, SJF, RR, logging and metrics | TBD | TBD |
-| Person 3 | HPF priority inheritance and resource handling | TBD | TBD |
-| Bonus | HPF aging, demotion, and policy comparison | TBD | TBD |
-| Integration | End-to-end tests and report | TBD | TBD |
+| Student | Task | Estimated hours |
+|---|---|---:|
+| Ahmed | Workload parsing  | 2 |
+| Ahmed | Process Generator | 4 |
+| Ahmed | Worker and Generator IPC | 3 |
+| Amin | Scheduler loop | 4 |
+| Amin | SJF, Round Robin | 3 |
+| Amin | Event log and performance calculations | 2 |
+| Mohamed | HPF resource handling and priority inheritance | 5 |
+| Mohamed | HPF aging and demotion | 3 |
+| Mohamed | HPF tests and results comparison | 2 |
+| Ahmed | Final integration and report  | 2 |

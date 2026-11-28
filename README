@@ -28,6 +28,11 @@ RESOURCES_PATH`. Algorithms are 1 (SJF), 2 (RR), 3 (HPF), and 4 (HPF with
 aging and demotion). Quantum is 0 outside RR. The resource path is empty
 outside the two HPF modes. Both HPF modes load the same resource plan.
 
+The launch arguments and algorithm IDs are documented in scheduler_config.h.
+The shared arrival message format lives in arrival_ipc.h. The generator owns
+queue creation, sending, and cleanup. The scheduler owns the receive code.
+The workload.h header defines job and resource records and their input loaders.
+
 - Start processing at simulation tick 1. The generator sends arrivals in ID
   order, followed by `TICK_DONE` for each tick up to the final arrival. A tick
   with no arrivals has just `TICK_DONE`. After `INPUT_DONE`, there are no more
@@ -42,6 +47,10 @@ outside the two HPF modes. Both HPF modes load the same resource plan.
   so the generator can clean them up after interruption or scheduler failure.
 
 ## Person 2 scheduler core
+
+The scheduler owns worker launch, tick requests, and pipe cleanup. The worker
+implements its countdown loop in process.c. Both use worker_ipc.h and
+worker_ipc.c for the shared command, acknowledgment, and pipe operations.
 
 Each live job has one PCB with its input fields, acknowledged remaining CPU
 time and worker handle (PID and pipe descriptors). The scheduler keeps one
@@ -74,7 +83,7 @@ implementation emits an empty log and four zero metrics for that case.
 ## HPF integration
 
 Select algorithm 3 to run HPF with priority inheritance. The scheduler uses
-the hpf_* interface in scheduler_api.h. It registers arrivals, delivers each
+the hpf_* interface in hpf.h. It registers arrivals, delivers each
 acknowledged CPU tick, applies block and unblock events, and compares
 effective priorities. hpf.c owns each resource and its waiter list. It
 handles releases before captures at the same executed tick and transfers

@@ -1,6 +1,8 @@
 #define _XOPEN_SOURCE 700
+#include "arrival_ipc.h"
 #include "headers.h"
-#include "scheduler_api.h"
+#include "scheduler_config.h"
+#include "workload.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -155,11 +157,12 @@ static int wait_for_tick(const volatile int *clock_value, int tick, pid_t clock,
 
 static int send_to_scheduler(int queue, const ArrivalMessage *message, pid_t clock, pid_t scheduler)
 {
+    ArrivalPacket packet = { .type = 1, .message = *message };
     for (;;)
     {
         if (check_running(clock, "Clock") || check_running(scheduler, "Scheduler before INPUT_DONE"))
             return -1;
-        if (arrival_try_send(queue, message) == 0)
+        if (msgsnd(queue, &packet, sizeof packet.message, IPC_NOWAIT) == 0)
             return 0;
         if (errno != EAGAIN && errno != EINTR)
         {
@@ -311,7 +314,7 @@ int main(int argc, char *argv[])
     }
     clock_value = attached;
     *clock_value = -1;
-    queue = arrival_queue_create();
+    queue = msgget(IPC_PRIVATE, 0600);
     if (queue == -1)
     {
         perror("Create arrival queue");
@@ -348,7 +351,7 @@ int main(int argc, char *argv[])
 cleanup:
     stop_group(scheduler, result != EXIT_SUCCESS);
     stop_group(clock, 1);
-    if (queue >= 0 && arrival_queue_remove(queue) == -1 && errno != EIDRM && errno != EINVAL)
+    if (queue >= 0 && msgctl(queue, IPC_RMID, NULL) == -1 && errno != EIDRM && errno != EINVAL)
     {
         perror("Remove arrival queue");
         result = EXIT_FAILURE;

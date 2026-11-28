@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
-#include "scheduler_api.h"
+#include "workload.h"
 
 #include <ctype.h>
 #include <errno.h>
