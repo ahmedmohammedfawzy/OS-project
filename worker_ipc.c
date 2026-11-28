@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <unistd.h>
 
+/* Read one complete packet, allowing clean EOF between packets. */
 int worker_ipc_read(int fd, void *data, size_t length)
 {
     unsigned char *bytes = data;
@@ -25,7 +26,7 @@ int worker_ipc_read(int fd, void *data, size_t length)
     return 1;
 }
 
-/* Protocol packets fit in PIPE_BUF, so blocking writes are atomic. */
+/* Write one packet atomically; the protocol keeps packets within PIPE_BUF. */
 int worker_ipc_write(int fd, const void *data, size_t length)
 {
     ssize_t count;

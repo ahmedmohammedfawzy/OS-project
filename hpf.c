@@ -40,6 +40,7 @@ struct HpfState {
     size_t job_capacity;
 };
 
+/* Group resource uses with the same name. */
 static int compare_resource_names(const void *left, const void *right)
 {
     const ResourceUse *const *a = left;
@@ -47,6 +48,7 @@ static int compare_resource_names(const void *left, const void *right)
     return strcmp((*a)->resource_id, (*b)->resource_id);
 }
 
+/* Sort capture intervals by job ID and then by capture tick. */
 static int compare_planned_uses(const void *left, const void *right)
 {
     const PlannedUse *a = left, *b = right;
@@ -93,6 +95,7 @@ static int copy_plan(HpfState *hpf, const ResourceUse *uses, size_t count)
     return 0;
 }
 
+/* Build HPF state from the resource plan, which may be empty. */
 HpfState *hpf_create(const ResourceUse *uses, size_t count)
 {
     if (count && !uses) {
@@ -114,6 +117,7 @@ HpfState *hpf_create(const ResourceUse *uses, size_t count)
     return hpf;
 }
 
+/* Free the resource plan and any jobs still registered at shutdown. */
 void hpf_destroy(HpfState *hpf)
 {
     if (!hpf)
@@ -126,6 +130,7 @@ void hpf_destroy(HpfState *hpf)
     free(hpf);
 }
 
+/* Find the first index whose job ID is at least id. */
 static size_t job_position(const HpfState *hpf, int id)
 {
     size_t first = 0, end = hpf->job_count;
@@ -139,11 +144,13 @@ static size_t job_position(const HpfState *hpf, int id)
     return first;
 }
 
+/* Return the job at the lookup position if its ID matches. */
 static HpfJob *job_at(const HpfState *hpf, size_t position, int id)
 {
     return position < hpf->job_count && hpf->jobs[position]->id == id ? hpf->jobs[position] : NULL;
 }
 
+/* Register an arriving job and find its range in the resource plan. */
 int hpf_add_job(HpfState *hpf, const JobSpec *spec)
 {
     size_t position = job_position(hpf, spec->id);
@@ -192,8 +199,10 @@ int hpf_add_job(HpfState *hpf, const JobSpec *spec)
     return 0;
 }
 
+/* Insert a blocked job in priority order, breaking ties by ID. */
 static void enqueue_waiter(Resource *resource, HpfJob *job)
 {
+    /* Walk the links so insertion works the same at the head and in the middle. */
     HpfJob **link = &resource->waiters;
     while (*link && ((*link)->priority < job->priority ||
            ((*link)->priority == job->priority && (*link)->id < job->id)))
@@ -202,6 +211,7 @@ static void enqueue_waiter(Resource *resource, HpfJob *job)
     *link = job;
 }
 
+/* Give the released resource to its first waiter and report that it is ready. */
 static void release_resource(HpfJob *holder, HpfEvents *events)
 {
     Resource *resource = holder->held->resource;
@@ -219,6 +229,7 @@ static void release_resource(HpfJob *holder, HpfEvents *events)
     events->ready_job_id = next->id;
 }
 
+/* Apply resource events for one executed tick and forget finished jobs. */
 HpfEvents hpf_on_cpu_tick(HpfState *hpf, int job_id, int executed)
 {
     HpfEvents events = {0};
@@ -227,6 +238,7 @@ HpfEvents hpf_on_cpu_tick(HpfState *hpf, int job_id, int executed)
     if (!job || job->pending)
         return events;
 
+    /* Release first so the same tick can start another resource interval. */
     if (job->held && job->held->release == executed)
         release_resource(job, &events);
 
@@ -254,6 +266,7 @@ HpfEvents hpf_on_cpu_tick(HpfState *hpf, int job_id, int executed)
     return events;
 }
 
+/* Combine a job's base priority with the best priority it inherits. */
 int hpf_effective_priority(const HpfState *hpf, int job_id)
 {
     const HpfJob *job = job_at(hpf, job_position(hpf, job_id), job_id);

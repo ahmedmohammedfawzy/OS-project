@@ -12,11 +12,13 @@
 
 static volatile sig_atomic_t interrupted;
 
+/* Record the signal so the main loop can clean up outside the handler. */
 static void request_shutdown(int signal_number)
 {
     interrupted = signal_number;
 }
 
+/* Read a bounded integer from stdin, using the default if the line is blank. */
 static int prompt_number(const char *prompt, int min, int max, int default_value, int *result)
 {
     char line[128], *end;
@@ -45,6 +47,7 @@ static int prompt_number(const char *prompt, int min, int max, int default_value
     return 0;
 }
 
+/* Sort jobs by arrival tick, then by ID for simultaneous arrivals. */
 static int compare_arrivals(const void *left, const void *right)
 {
     const JobSpec *a = left, *b = right;
@@ -53,7 +56,7 @@ static int compare_arrivals(const void *left, const void *right)
     return (a->id > b->id) - (a->id < b->id);
 }
 
-/* Both inputs are in job ID order at this point. */
+/* Check resource job IDs and release times in one pass over the sorted inputs. */
 static int validate_resources(const char *path, const JobSpec *jobs, size_t count)
 {
     ResourceUse *uses;
@@ -82,7 +85,7 @@ static int validate_resources(const char *path, const JobSpec *jobs, size_t coun
     return valid ? 0 : -1;
 }
 
-/* Keep the scheduler and its future workers in their own process group. */
+/* Launch a child in its own group so its descendants can be stopped together. */
 static pid_t launch(char *const argv[])
 {
     pid_t pid = fork();
@@ -93,6 +96,7 @@ static pid_t launch(char *const argv[])
         perror(argv[0]);
         _exit(127);
     }
+    /* Set the group from both sides so cleanup can signal it immediately. */
     if (pid > 0 && setpgid(pid, pid) == -1 && errno != EACCES)
     {
         int error = errno;
@@ -105,13 +109,14 @@ static pid_t launch(char *const argv[])
     return pid;
 }
 
+/* Pause briefly between clock, queue, or child-status checks. */
 static void poll_pause(void)
 {
     const struct timespec pause = { .tv_nsec = 10000000L };
     nanosleep(&pause, NULL);
 }
 
-/* Leave exited children waitable until cleanup so their IDs stay reserved. */
+/* Check whether a child exited without reaping it or releasing its PID yet. */
 static int child_status(pid_t pid, siginfo_t *status)
 {
     *status = (siginfo_t){0};
@@ -120,6 +125,7 @@ static int child_status(pid_t pid, siginfo_t *status)
     return status->si_pid != 0;
 }
 
+/* Report whether the clock or scheduler exited normally or by signal. */
 static void report_exit(const char *name, const siginfo_t *status)
 {
     if (status->si_code == CLD_EXITED)
@@ -128,6 +134,7 @@ static void report_exit(const char *name, const siginfo_t *status)
         fprintf(stderr, "%s exited after signal %d.\n", name, status->si_status);
 }
 
+/* Check for a shutdown request or an unexpected child exit. */
 static int check_running(pid_t pid, const char *name)
 {
     if (interrupted)
@@ -143,6 +150,7 @@ static int check_running(pid_t pid, const char *name)
     return exited == 0 ? 0 : -1;
 }
 
+/* Wait for the shared clock while checking that the child processes are alive. */
 static int wait_for_tick(const volatile int *clock_value, int tick, pid_t clock, pid_t scheduler)
 {
     for (;;)
@@ -155,6 +163,7 @@ static int wait_for_tick(const volatile int *clock_value, int tick, pid_t clock,
     }
 }
 
+/* Send without blocking so a full queue cannot hide a scheduler exit. */
 static int send_to_scheduler(int queue, const ArrivalMessage *message, pid_t clock, pid_t scheduler)
 {
     ArrivalPacket packet = { .type = 1, .message = *message };
@@ -173,6 +182,7 @@ static int send_to_scheduler(int queue, const ArrivalMessage *message, pid_t clo
     }
 }
 
+/* Send complete arrival batches through the last arrival tick, then signal EOF. */
 static int deliver_arrivals(int queue, const JobSpec *jobs, size_t count,
                             const volatile int *clock_value, pid_t clock, pid_t scheduler)
 {
@@ -197,6 +207,7 @@ static int deliver_arrivals(int queue, const JobSpec *jobs, size_t count,
     return send_to_scheduler(queue, &end, clock, scheduler);
 }
 
+/* Wait for the scheduler to finish the jobs already sent. */
 static int wait_for_scheduler(pid_t clock, pid_t scheduler)
 {
     while (!interrupted)
@@ -223,6 +234,7 @@ static int wait_for_scheduler(pid_t clock, pid_t scheduler)
     return -1;
 }
 
+/* Stop a child and any workers in its group, then reap the direct child. */
 static void stop_group(pid_t pid, int graceful)
 {
     if (pid <= 0)
@@ -245,6 +257,7 @@ static void stop_group(pid_t pid, int graceful)
         ;
 }
 
+/* Set up a simulation, send its workload, and clean up when it ends. */
 int main(int argc, char *argv[])
 {
     if (argc > 3)

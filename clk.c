@@ -9,7 +9,7 @@
 
 int shmid;
 
-/* Clear the resources before exit */
+/* Remove the clock segment when interrupted. */
 void cleanup(int signum)
 {
     shmctl(shmid, IPC_RMID, NULL);
@@ -17,13 +17,13 @@ void cleanup(int signum)
     exit(0);
 }
 
-/* This file represents the system clock for ease of calculations */
+/* Publish one shared clock tick per second, starting at zero. */
 int main(int argc, char * argv[])
 {
     printf("Clock starting\n");
     signal(SIGINT, cleanup);
     int clk = 0;
-    //Create shared memory for one integer variable 4 bytes
+    /* Use the same segment the generator reserved for the clock. */
     shmid = shmget(SHKEY, 4, IPC_CREAT | 0644);
     if ((long)shmid == -1)
     {

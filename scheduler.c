@@ -49,12 +49,14 @@ typedef struct {
     long long dispatch_at;
 } Scheduler;
 
+/* Report inconsistent worker or generator data through errno. */
 static int protocol_error(void)
 {
     errno = EPROTO;
     return -1;
 }
 
+/* Add a PCB to the tail of a linked queue. */
 static void append(Queue *queue, PCB *p)
 {
     p->next = NULL;
@@ -65,12 +67,14 @@ static void append(Queue *queue, PCB *p)
     queue->tail = p;
 }
 
+/* Enqueue a ready job and start a fresh aging interval. */
 static void make_ready(Scheduler *s, PCB *p)
 {
     p->ready_since = s->tick;
     append(&s->ready, p);
 }
 
+/* Unlink the node after prev, or the head if prev is NULL. */
 static PCB *remove_after(Queue *queue, PCB *prev)
 {
     PCB *p = prev ? prev->next : queue->head;
@@ -84,6 +88,7 @@ static PCB *remove_after(Queue *queue, PCB *prev)
     return p;
 }
 
+/* Use the better of inherited priority and the ready-time aging boost. */
 static int ready_priority(const Scheduler *s, const PCB *p)
 {
     int priority = hpf_effective_priority(s->hpf, p->job.id);
@@ -100,8 +105,7 @@ static int ready_priority(const Scheduler *s, const PCB *p)
     return aged < priority ? aged : priority;
 }
 
-/* RR takes the head in O(1). SJF scans only at dispatch. HPF checks live
- * ready priorities because both resource events and aging can change them. */
+/* Compare two ready jobs under SJF or HPF. RR uses queue order. */
 static int preferred(const Scheduler *s, const PCB *a, const PCB *b)
 {
     if (s->hpf) {
@@ -116,6 +120,7 @@ static int preferred(const Scheduler *s, const PCB *a, const PCB *b)
     return a->job.id < b->job.id;
 }
 
+/* Find the node before the next job to dispatch; NULL means the head. */
 static PCB *best_predecessor(const Scheduler *s)
 {
     PCB *best = s->ready.head, *prev_best = NULL;
@@ -128,6 +133,7 @@ static PCB *best_predecessor(const Scheduler *s)
     return prev_best;
 }
 
+/* Write a job event and update the performance totals when the job finishes. */
 static int log_event(Report *r, int t, const PCB *p, const char *state)
 {
     int ta = t - p->job.arrival;
@@ -143,6 +149,7 @@ static int log_event(Report *r, int t, const PCB *p, const char *state)
         r->last_finish = t;
         r->busy += p->job.runtime;
         r->total_wait += wait;
+        /* Update mean and variance without storing per-job WTA values. */
         double delta = wta - r->mean;
         r->mean += delta / r->finished;
         r->m2 += delta * (wta - r->mean);
@@ -150,6 +157,7 @@ static int log_event(Report *r, int t, const PCB *p, const char *state)
     return fputc('\n', r->log) == EOF ? -1 : 0;
 }
 
+/* Write the final utilization, waiting time, and WTA statistics. */
 static int write_perf(Report *r)
 {
     long long utilization = r->finished ? 100 * r->busy / r->last_finish : 0;
@@ -160,6 +168,7 @@ static int write_perf(Report *r)
                    utilization, r->mean, wait, deviation) < 0 ? -1 : 0;
 }
 
+/* Wait for the requested child status, retrying if a signal interrupts the wait. */
 static int wait_child(pid_t pid, int *status, int options)
 {
     pid_t result;
@@ -169,6 +178,7 @@ static int wait_child(pid_t pid, int *status, int options)
     return result < 0 ? -1 : 0;
 }
 
+/* Start a worker with its command and reply pipes and check that exec succeeded. */
 static int worker_start(Worker *worker, int runtime)
 {
     if (runtime < 1) {
@@ -178,6 +188,7 @@ static int worker_start(Worker *worker, int runtime)
 
     enum { COMMAND, REPLY, EXEC_STATUS, PIPE_COUNT };
     int pipes[PIPE_COUNT][2] = {{-1, -1}, {-1, -1}, {-1, -1}};
+    /* Keep new workers from inheriting open pipes for other jobs. */
     for (int i = 0; i < PIPE_COUNT; ++i)
         if (pipe2(pipes[i], O_CLOEXEC) == -1)
             goto fail;
@@ -233,6 +244,7 @@ fail: {
     }
 }
 
+/* Send one CPU tick and wait for the worker to acknowledge it. */
 static int worker_tick(const Worker *worker, TickAck *ack)
 {
     WorkerCommand command = RUN_TICK;
@@ -244,6 +256,7 @@ static int worker_tick(const Worker *worker, TickAck *ack)
     return status == 1 ? 0 : -1;
 }
 
+/* Close the scheduler's pipe endpoints; the caller still reaps the worker. */
 static void worker_close(Worker *worker)
 {
     if (worker->command_fd >= 0)
@@ -253,6 +266,7 @@ static void worker_close(Worker *worker)
     worker->command_fd = worker->reply_fd = -1;
 }
 
+/* Wait for the worker to stop before moving its PCB to Ready or Blocked. */
 static int suspend_job(Scheduler *s, Queue *destination)
 {
     PCB *p = s->running;
@@ -271,6 +285,7 @@ static int suspend_job(Scheduler *s, Queue *destination)
     return 0;
 }
 
+/* Record one CPU interval, apply resource events, and reap a finished worker. */
 static int account_interval(Scheduler *s)
 {
     PCB *p = s->running;
@@ -281,6 +296,7 @@ static int account_interval(Scheduler *s)
         return protocol_error();
     p->remaining = ack.remaining;
     ++s->slice;
+    /* A job can release a resource on the same tick it finishes. */
     if (s->hpf) {
         HpfEvents events = hpf_on_cpu_tick(s->hpf, p->job.id, p->job.runtime - p->remaining);
         if (events.waiter_readied) {
@@ -312,6 +328,7 @@ static int account_interval(Scheduler *s)
     return 0;
 }
 
+/* Read the next packet from the queue and validate its length and kind. */
 static int arrival_receive(int queue, ArrivalMessage *message)
 {
     ArrivalPacket packet;
@@ -325,6 +342,7 @@ static int arrival_receive(int queue, ArrivalMessage *message)
     return 0;
 }
 
+/* Admit jobs until the generator finishes this tick's batch or runs out of input. */
 static int receive_batch(Scheduler *s)
 {
     while (!s->input_done) {
@@ -356,9 +374,11 @@ static int receive_batch(Scheduler *s)
     return 0;
 }
 
+/* Check RR quantum expiry or HPF preemption after admitting arrivals. */
 static int should_stop(Scheduler *s)
 {
     if (s->algorithm == ALGORITHM_RR && s->slice == s->quantum) {
+        /* A lone runner starts a fresh quantum without stopping. */
         s->slice = 0;
         return s->ready.head != NULL;
     }
@@ -371,6 +391,7 @@ static int should_stop(Scheduler *s)
     return 0;
 }
 
+/* Select a ready job and start its worker or resume the existing one. */
 static int dispatch(Scheduler *s)
 {
     PCB *p = remove_after(&s->ready, best_predecessor(s));
@@ -387,6 +408,7 @@ static int dispatch(Scheduler *s)
     return log_event(&s->report, s->tick, p, resume ? "resumed" : "started");
 }
 
+/* Run the clock-driven scheduling loop until every job has completed. */
 static int simulate(Scheduler *s)
 {
     for (s->tick = 1; ; ++s->tick) {
@@ -418,6 +440,7 @@ static int simulate(Scheduler *s)
     }
 }
 
+/* Release PCBs and reap any workers still alive at shutdown. */
 static void dispose(PCB *p)
 {
     while (p) {
@@ -432,6 +455,7 @@ static void dispose(PCB *p)
     }
 }
 
+/* Parse one nonnegative integer from the scheduler's launch arguments. */
 static int number(const char *text)
 {
     char *end;
@@ -440,6 +464,7 @@ static int number(const char *text)
     return errno || end == text || *end || n < 0 || n > INT_MAX ? -1 : (int)n;
 }
 
+/* Read the generator's settings, run the scheduler, and release its state. */
 int main(int argc, char **argv)
 {
     if (argc != 6) {

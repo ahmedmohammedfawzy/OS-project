@@ -17,6 +17,7 @@ run:
 	./process_generator.out
 
 .PHONY: test
+# Run examples sequentially because all simulations use the same clock key.
 test: build
 	@set -eu; \
 	root=$$(pwd); work=$$(mktemp -d); \
