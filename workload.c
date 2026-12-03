@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
-#include "scheduler_api.h"
+#include "workload.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Parse an entire input field as an int and reject overflow or trailing text. */
 static int number(const char *text, int *value)
 {
     char *end;
@@ -20,17 +21,20 @@ static int number(const char *text, int *value)
     return 0;
 }
 
+/* Compare integers without subtracting them, which could overflow. */
 static int compare_int(int a, int b)
 {
     return (a > b) - (a < b);
 }
 
+/* Order jobs by ID so duplicates are adjacent. */
 static int compare_jobs(const void *left, const void *right)
 {
     const JobSpec *a = left, *b = right;
     return compare_int(a->id, b->id);
 }
 
+/* Order resource intervals by job ID and capture time. */
 static int compare_uses(const void *left, const void *right)
 {
     const ResourceUse *a = left, *b = right;
@@ -38,6 +42,7 @@ static int compare_uses(const void *left, const void *right)
     return order ? order : compare_int(a->capture_time, b->capture_time);
 }
 
+/* Decode and validate one process row. */
 static int parse_job(char *const fields[], void *row)
 {
     JobSpec *job = row;
@@ -48,6 +53,7 @@ static int parse_job(char *const fields[], void *row)
     return 0;
 }
 
+/* Decode one resource interval and copy its name out of the line buffer. */
 static int parse_use(char *const fields[], void *row)
 {
     ResourceUse *use = row;
@@ -59,12 +65,14 @@ static int parse_use(char *const fields[], void *row)
     return use->resource_id ? 0 : ENOMEM;
 }
 
+/* Release the resource name owned by one row. */
 static void free_use(void *row)
 {
     ResourceUse *use = row;
     free((void *)use->resource_id);
 }
 
+/* Read four-field rows and let the caller's parser validate each row. */
 static int load_rows(const char *path, size_t row_size, int (*parse)(char *const [], void *),
                      void (*free_row)(void *), void **result, size_t *result_count)
 {
@@ -141,6 +149,7 @@ static int load_rows(const char *path, size_t row_size, int (*parse)(char *const
     return 0;
 }
 
+/* Load jobs in ID order and reject duplicate IDs. */
 int job_list_load(const char *path, JobSpec **jobs, size_t *count)
 {
     void *rows;
@@ -165,6 +174,7 @@ int job_list_load(const char *path, JobSpec **jobs, size_t *count)
     return 0;
 }
 
+/* Load resource intervals and reject overlaps within a job. */
 int resource_plan_load(const char *path, ResourceUse **uses, size_t *count)
 {
     void *rows;
@@ -189,6 +199,7 @@ int resource_plan_load(const char *path, ResourceUse **uses, size_t *count)
     return 0;
 }
 
+/* Free the resource names and the array that holds them. */
 void resource_plan_free(ResourceUse *uses, size_t count)
 {
     for (size_t i = 0; i < count; ++i)

@@ -4,6 +4,7 @@
 
 #define MAX_RESOURCES_PER_PROCESS 3
 
+/* Generate sample process and resource input files, with an optional fixed seed. */
 int main(int argc, char *argv[])
 {
     int numProcesses, numResources;
@@ -26,13 +27,13 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    // optional seed: ./generator 42 repeats the same test case
+    /* The same seed reproduces the workload. */
     srand(argc > 1 ? (unsigned)atoi(argv[1]) : (unsigned)time(NULL));
 
     fprintf(pFile, "#id\tarrival\truntime\tpriority\n");
     fprintf(rFile, "#pid\tresourceid\tcapturetime\treleasetime\n");
 
-    int arrival = 1; // the clock starts at time 1
+    int arrival = 1; // Jobs can first arrive at tick 1.
     for (int id = 1; id <= numProcesses; id++)
     {
         if (id > 1)
@@ -45,9 +46,7 @@ int main(int argc, char *argv[])
         if (numResources == 0)
             continue;
 
-        // Deadlock guard: intervals of one process are generated one after another,
-        // and each capture is >= the previous release. So a process never holds two
-        // resources at once (no hold-and-wait), and deadlock cannot occur.
+        /* Start each capture at or after the previous release to avoid overlap. */
         int wanted = rand() % (MAX_RESOURCES_PER_PROCESS + 1);
         int cursor = 1; // earliest allowed next capture
         for (int s = 0; s < wanted && cursor <= runtime - 1; s++)
