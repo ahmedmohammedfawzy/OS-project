@@ -6,12 +6,12 @@ The simulator schedules one CPU under non-preemptive Shortest Job First (SJF), R
 
 | Structure | Purpose |
 |---|---|
-| Job array | The generator sorts jobs by arrival tick and ID before sending them. |
-| Process control block (PCB) | Stores the job fields, remaining runtime, worker PID and pipe descriptors, and the tick when the job became ready. |
-| Linked ready and blocked queues | Hold jobs waiting for the CPU or a resource. Round Robin uses the ready queue in FIFO order. |
-| HPF resource table and waiter lists | Track each resource's owner and waiters. Waiters are ordered by priority and then ID. A sorted index finds live jobs by ID. |
+| Process array | The generator reads `processes.txt` and sorts processes by arrival time and ID before sending them. |
+| Process control block (PCB) | Stores the process fields, remaining runtime, child PID, held/waiting resource index, and the tick when it entered the ready queue. |
+| Linked ready and blocked queues | Hold processes waiting for the CPU or a resource. Round Robin uses the ready queue in FIFO order. |
+| Resource and request arrays | Track each resource's current owner and the capture/release schedule from `resources.txt`. |
 
-The clock publishes each tick in shared memory. The generator sends each tick's arrivals through a System V message queue and marks the batch complete. The scheduler uses two pipes per worker to send CPU tick commands and receive remaining time and completion status. Workers consume no CPU ticks during a context switch.
+The clock publishes each tick in shared memory (`SHKEY`). The generator sends each tick's arrivals through a System V message queue (`MSG_ARRIVAL`), followed by `MSG_TICK_DONE` and finally `MSG_ALL_DONE`. The scheduler synchronizes with each running `process.out` using `SIGUSR1` (tick) and `SIGUSR2` (acknowledgment), and pauses/resumes processes using `SIGSTOP` and `SIGCONT`.
 
 ## Algorithms
 

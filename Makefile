@@ -1,12 +1,9 @@
-CFLAGS ?= -std=gnu17
-
-.PHONY: build clean all run
 build:
-	$(CC) $(CFLAGS) process_generator.c workload.c -o process_generator.out
-	$(CC) $(CFLAGS) clk.c -o clk.out
-	$(CC) $(CFLAGS) scheduler.c worker_ipc.c workload.c hpf.c -o scheduler.out -lm
-	$(CC) $(CFLAGS) process.c worker_ipc.c -o process.out
-	$(CC) $(CFLAGS) test_generator.c -o test_generator.out
+	gcc process_generator.c -o process_generator.out
+	gcc clk.c -o clk.out
+	gcc scheduler.c -o scheduler.out -lm
+	gcc process.c -o process.out
+	gcc test_generator.c -o test_generator.out
 
 clean:
 	rm -f *.out processes.txt resources.txt scheduler.log scheduler.perf
@@ -16,8 +13,6 @@ all: clean build
 run:
 	./process_generator.out
 
-.PHONY: test
-# Run examples sequentially because all simulations use the same clock key.
 test: build
 	@set -eu; \
 	root=$$(pwd); work=$$(mktemp -d); \
